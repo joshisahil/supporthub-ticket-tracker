@@ -1,6 +1,9 @@
-from fastapi import FastAPI
 
-# Create FastAPI application
+from fastapi import FastAPI
+from sqlalchemy import text
+
+from app.database import engine
+
 app = FastAPI(
     title="SupportHub API",
     description="Support Ticket Management System",
@@ -8,7 +11,6 @@ app = FastAPI(
 )
 
 
-# Welcome API
 @app.get("/")
 def home():
     return {
@@ -17,9 +19,26 @@ def home():
     }
 
 
-# Health check API
 @app.get("/health")
 def health_check():
     return {
         "status": "healthy"
     }
+
+
+@app.get("/db-check")
+def database_check():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+        return {
+            "status": "success",
+            "message": "MySQL database connected successfully"
+        }
+
+    except Exception as error:
+        return {
+            "status": "error",
+            "message": str(error)
+        }
