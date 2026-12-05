@@ -1,4 +1,3 @@
-
 from sqlalchemy import (
     Column,
     Integer,
@@ -29,28 +28,13 @@ class Ticket(Base):
     __tablename__ = "tickets"
 
     id = Column(Integer, primary_key=True, index=True)
-
     title = Column(String(200), nullable=False)
     description = Column(Text, nullable=False)
+    category = Column(String(100), nullable=False, default="general")
+    status = Column(String(30), default="open", nullable=False)
+    priority = Column(String(20), default="medium", nullable=False)
 
-    status = Column(
-        String(30),
-        default="open",
-        nullable=False
-    )
-
-    priority = Column(
-        String(20),
-        default="medium",
-        nullable=False
-    )
-
-    # User who created the ticket
-    user_id = Column(
-        Integer,
-        ForeignKey("users.id"),
-        nullable=False
-    )
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
 
     created_at = Column(
         DateTime(timezone=True),
@@ -65,5 +49,39 @@ class Ticket(Base):
         nullable=False
     )
 
-    # Relationship with User
     user = relationship("User")
+
+    # Relationship with ticket status history
+    status_history = relationship(
+        "TicketStatusHistory",
+        back_populates="ticket",
+        cascade="all, delete-orphan"
+    )
+
+
+class TicketStatusHistory(Base):
+    __tablename__ = "ticket_status_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    ticket_id = Column(
+        Integer,
+        ForeignKey("tickets.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    old_status = Column(String(30), nullable=True)
+    new_status = Column(String(30), nullable=False)
+
+    changed_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    ticket = relationship(
+        "Ticket",
+        back_populates="status_history"
+    )
+    
+    

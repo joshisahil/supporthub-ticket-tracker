@@ -10,6 +10,8 @@ import Login from "./pages/Login";
 import Register from "./pages/Register";
 import Dashboard from "./pages/Dashboard";
 import CreateTicket from "./pages/CreateTicket";
+import TicketList from "./pages/TicketList";
+import TicketDetails from "./pages/TicketDetails";
 
 // Components
 import ProtectedRoute from "./components/ProtectedRoute";
@@ -18,19 +20,13 @@ function App() {
   return (
     <BrowserRouter>
       <Routes>
-        {/* Login Page */}
-        <Route
-          path="/"
-          element={<Login />}
-        />
+        {/* Login */}
+        <Route path="/" element={<Login />} />
 
-        {/* Registration Page */}
-        <Route
-          path="/register"
-          element={<Register />}
-        />
+        {/* Registration */}
+        <Route path="/register" element={<Register />} />
 
-        {/* Dashboard - Protected */}
+        {/* Dashboard */}
         <Route
           path="/dashboard"
           element={
@@ -40,12 +36,32 @@ function App() {
           }
         />
 
-        {/* Create Ticket - Protected */}
+        {/* Create Ticket */}
         <Route
           path="/tickets/create"
           element={
             <ProtectedRoute>
               <CreateTicket />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Ticket Listing */}
+        <Route
+          path="/tickets"
+          element={
+            <ProtectedRoute>
+              <TicketList />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Ticket Details */}
+        <Route
+          path="/tickets/:ticketId"
+          element={
+            <ProtectedRoute>
+              <TicketDetails />
             </ProtectedRoute>
           }
         />

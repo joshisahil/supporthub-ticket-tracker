@@ -1,31 +1,11 @@
-
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy import text
-from app.schemas import (
-    UserCreate,
-    UserResponse,
-    UserLogin,
-    TokenResponse,
-    TicketCreate,
-    TicketResponse,
-    TicketUpdate
-)
+from fastapi.middleware.cors import CORSMiddleware
 
-from app.database import engine, SessionLocal
-from app import models
-
-from app.schemas import (
-    UserCreate,
-    UserResponse,
-    UserLogin,
-    TokenResponse,
-    TicketCreate,
-    TicketResponse
-)
-
+from app import models, schemas
+from app.database import SessionLocal
 from app.auth_utils import (
     hash_password,
     verify_password,
@@ -34,93 +14,105 @@ from app.auth_utils import (
 )
 
 
-# Create FastAPI application
 app = FastAPI(
-    title="SupportHub API",
-    description="Support Ticket Management System",
+    title="SupportHub Ticket Tracker API",
+    description="Backend API for SupportHub Ticket Tracker",
     version="1.0.0"
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-# Database session dependency
+# -------------------------
+# DATABASE DEPENDENCY
+# -------------------------
+
 def get_db():
     db = SessionLocal()
-
     try:
         yield db
     finally:
         db.close()
 
 
-# JWT Authentication
+# -------------------------
+# AUTHENTICATION
+# -------------------------
+
 security = HTTPBearer(
     scheme_name="Bearer Authentication",
     auto_error=True
 )
 
 
-# Get Current Authenticated User
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db)
 ):
     token = credentials.credentials
 
-    # Decode and verify JWT
     payload = decode_access_token(token)
 
     if payload is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"}
+            detail="Invalid or expired token"
         )
 
-    # Extract user ID
     user_id = payload.get("sub")
 
     if user_id is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
-            headers={"WWW-Authenticate": "Bearer"}
+            detail="Invalid token payload"
         )
 
     try:
         user_id = int(user_id)
-
-    except (TypeError, ValueError):
+    except (ValueError, TypeError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
-            headers={"WWW-Authenticate": "Bearer"}
+            detail="Invalid user ID in token"
         )
 
-    # Find user in database
     current_user = db.query(models.User).filter(
         models.User.id == user_id
     ).first()
 
-    if current_user is None or not current_user.is_active:
+    if current_user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found or inactive",
-            headers={"WWW-Authenticate": "Bearer"}
+            detail="User not found"
+        )
+
+    if not current_user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive"
         )
 
     return current_user
 
 
-# Home API
+# -------------------------
+# BASIC ROUTES
+# -------------------------
+
 @app.get("/")
 def home():
     return {
-        "message": "Welcome to SupportHub API",
-        "status": "Running successfully"
+        "message": "Welcome to SupportHub Ticket Tracker API"
     }
 
 
-# Health Check API
 @app.get("/health")
 def health_check():
     return {
@@ -128,36 +120,35 @@ def health_check():
     }
 
 
-# Database Check API
 @app.get("/db-check")
-def database_check():
+def database_check(db: Session = Depends(get_db)):
     try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
+        db.execute(text("SELECT 1"))
 
         return {
-            "status": "success",
-            "message": "MySQL database connected successfully"
+            "database": "connected"
         }
 
     except Exception:
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Database connection failed"
         )
 
 
-# User Registration API
+# -------------------------
+# USER REGISTRATION
+# -------------------------
+
 @app.post(
     "/auth/register",
-    response_model=UserResponse,
+    response_model=schemas.UserResponse,
     status_code=status.HTTP_201_CREATED
 )
 def register_user(
-    user: UserCreate,
+    user: schemas.UserCreate,
     db: Session = Depends(get_db)
 ):
-    # Check existing email
     existing_user = db.query(models.User).filter(
         models.User.email == user.email
     ).first()
@@ -168,49 +159,44 @@ def register_user(
             detail="Email already registered"
         )
 
-    # Hash password
     hashed_password = hash_password(user.password)
 
-    # Create user
     new_user = models.User(
         name=user.name,
         email=user.email,
         hashed_password=hashed_password
     )
 
-    try:
-        db.add(new_user)
-        db.commit()
-        db.refresh(new_user)
-
-    except IntegrityError:
-        db.rollback()
-
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email already registered"
-        )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
 
     return new_user
 
 
-# User Login API
+# -------------------------
+# USER LOGIN
+# -------------------------
+
 @app.post(
     "/auth/login",
-    response_model=TokenResponse,
-    status_code=status.HTTP_200_OK
+    response_model=schemas.TokenResponse
 )
 def login_user(
-    user: UserLogin,
+    user: schemas.UserLogin,
     db: Session = Depends(get_db)
 ):
-    # Find user by email
     existing_user = db.query(models.User).filter(
         models.User.email == user.email
     ).first()
 
-    # Verify credentials
-    if not existing_user or not verify_password(
+    if not existing_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password"
+        )
+
+    if not verify_password(
         user.password,
         existing_user.hashed_password
     ):
@@ -219,18 +205,15 @@ def login_user(
             detail="Invalid email or password"
         )
 
-    # Check account status
     if not existing_user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is inactive"
+            detail="User account is inactive"
         )
 
-    # Generate JWT token
     access_token = create_access_token(
         data={
-            "sub": str(existing_user.id),
-            "role": existing_user.role
+            "sub": str(existing_user.id)
         }
     )
 
@@ -240,33 +223,38 @@ def login_user(
     }
 
 
-# Get Current User (Protected API)
+# -------------------------
+# GET LOGGED-IN USER
+# -------------------------
+
 @app.get(
     "/auth/me",
-    response_model=UserResponse,
-    status_code=status.HTTP_200_OK
+    response_model=schemas.UserResponse
 )
-def get_my_profile(
+def get_logged_in_user(
     current_user: models.User = Depends(get_current_user)
 ):
     return current_user
 
 
-# Create New Support Ticket (Protected API)
+# -------------------------
+# CREATE TICKET
+# -------------------------
+
 @app.post(
     "/tickets",
-    response_model=TicketResponse,
+    response_model=schemas.TicketResponse,
     status_code=status.HTTP_201_CREATED
 )
 def create_ticket(
-    ticket: TicketCreate,
+    ticket: schemas.TicketCreate,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    # Create ticket for logged-in user
     new_ticket = models.Ticket(
         title=ticket.title,
         description=ticket.description,
+        category=ticket.category,
         priority=ticket.priority,
         user_id=current_user.id
     )
@@ -278,80 +266,264 @@ def create_ticket(
     return new_ticket
 
 
+# -------------------------
+# GET TICKETS WITH SEARCH
+# AND FILTERS
+# -------------------------
 
-@app.get("/tickets", response_model=list[TicketResponse])
+@app.get(
+    "/tickets",
+    response_model=list[schemas.TicketResponse]
+)
 def get_my_tickets(
+    search: str | None = None,
+    status_filter: str | None = None,
+    priority_filter: str | None = None,
+    category_filter: str | None = None,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    tickets = (
-        db.query(models.Ticket)
-        .filter(models.Ticket.user_id == current_user.id)
-        .order_by(models.Ticket.created_at.desc())
-        .all()
+    # Get only logged-in user's tickets
+    query = db.query(models.Ticket).filter(
+        models.Ticket.user_id == current_user.id
     )
+
+    # Search tickets by title
+    if search:
+        query = query.filter(
+            models.Ticket.title.ilike(f"%{search}%")
+        )
+
+    # Filter tickets by status
+    if status_filter:
+        query = query.filter(
+            models.Ticket.status == status_filter
+        )
+
+    # Filter tickets by priority
+    if priority_filter:
+        query = query.filter(
+            models.Ticket.priority == priority_filter
+        )
+
+    # Filter tickets by category
+    if category_filter:
+        query = query.filter(
+            models.Ticket.category.ilike(f"%{category_filter}%")
+        )
+
+    # Sort newest tickets first
+    tickets = query.order_by(
+        models.Ticket.created_at.desc()
+    ).all()
 
     return tickets
 
 
-# Update Ticket (Protected API)
-@app.put("/tickets/{ticket_id}", response_model=TicketResponse)
-def update_ticket(
+# -------------------------
+# GET SINGLE TICKET
+# -------------------------
+
+@app.get(
+    "/tickets/{ticket_id}",
+    response_model=schemas.TicketResponse
+)
+def get_ticket_by_id(
     ticket_id: int,
-    ticket_data: TicketUpdate,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    # Find ticket belonging to logged-in user
-    ticket = db.query(models.Ticket).filter(
+    existing_ticket = db.query(models.Ticket).filter(
         models.Ticket.id == ticket_id,
         models.Ticket.user_id == current_user.id
     ).first()
 
-    # Check if ticket exists
-    if ticket is None:
+    if not existing_ticket:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Ticket not found"
         )
 
-    # Update only provided fields
-    update_data = ticket_data.model_dump(exclude_unset=True)
+    return existing_ticket
 
+
+# -------------------------
+# UPDATE TICKET
+# -------------------------
+
+@app.put(
+    "/tickets/{ticket_id}",
+    response_model=schemas.TicketResponse
+)
+def update_ticket(
+    ticket_id: int,
+    ticket_update: schemas.TicketUpdate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Find ticket belonging to logged-in user
+    existing_ticket = db.query(models.Ticket).filter(
+        models.Ticket.id == ticket_id,
+        models.Ticket.user_id == current_user.id
+    ).first()
+
+    if not existing_ticket:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Ticket not found"
+        )
+
+    # Get submitted update data
+    update_data = ticket_update.model_dump(
+        exclude_unset=True
+    )
+
+    # Ignore fields explicitly set to None
+    update_data = {
+        key: value
+        for key, value in update_data.items()
+        if value is not None
+    }
+
+    # Capture previous status
+    old_status = existing_ticket.status
+
+    # Check whether status is actually changing
+    new_status = update_data.get("status")
+
+    if new_status is not None and new_status != old_status:
+
+        # Create status history record
+        history_record = models.TicketStatusHistory(
+            ticket_id=existing_ticket.id,
+            old_status=old_status,
+            new_status=new_status
+        )
+
+        db.add(history_record)
+
+    # Update ticket fields
     for key, value in update_data.items():
-        setattr(ticket, key, value)
+        setattr(existing_ticket, key, value)
 
-    db.commit()
-    db.refresh(ticket)
+    try:
+        db.commit()
+        db.refresh(existing_ticket)
 
-    return ticket
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update ticket"
+        )
+
+    return existing_ticket
 
 
-# Delete Ticket (Protected API)
+# -------------------------
+# GET TICKET STATUS HISTORY
+# -------------------------
+
+@app.get(
+    "/tickets/{ticket_id}/history",
+    response_model=list[schemas.TicketStatusHistoryResponse]
+)
+def get_ticket_status_history(
+    ticket_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Check whether ticket belongs to logged-in user
+    existing_ticket = db.query(models.Ticket).filter(
+        models.Ticket.id == ticket_id,
+        models.Ticket.user_id == current_user.id
+    ).first()
+
+    if not existing_ticket:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Ticket not found"
+        )
+
+    # Fetch ticket status history
+    history = db.query(
+        models.TicketStatusHistory
+    ).filter(
+        models.TicketStatusHistory.ticket_id == ticket_id
+    ).order_by(
+        models.TicketStatusHistory.changed_at.asc()
+    ).all()
+
+    return history
+
+
+# -------------------------
+# DELETE TICKET
+# -------------------------
+
 @app.delete("/tickets/{ticket_id}")
 def delete_ticket(
     ticket_id: int,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    # Find ticket belonging to logged-in user
-    ticket = db.query(models.Ticket).filter(
+    existing_ticket = db.query(models.Ticket).filter(
         models.Ticket.id == ticket_id,
         models.Ticket.user_id == current_user.id
     ).first()
 
-    if ticket is None:
+    if not existing_ticket:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Ticket not found"
         )
 
-    db.delete(ticket)
+    db.delete(existing_ticket)
     db.commit()
 
     return {
         "message": "Ticket deleted successfully"
     }
+
+
+# -------------------------
+# DASHBOARD STATISTICS
+# -------------------------
+
+@app.get("/dashboard/stats")
+def get_dashboard_stats(
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    total_tickets = db.query(models.Ticket).filter(
+        models.Ticket.user_id == current_user.id
+    ).count()
+
+    open_tickets = db.query(models.Ticket).filter(
+        models.Ticket.user_id == current_user.id,
+        models.Ticket.status == "open"
+    ).count()
+
+    in_progress_tickets = db.query(models.Ticket).filter(
+        models.Ticket.user_id == current_user.id,
+        models.Ticket.status == "in_progress"
+    ).count()
+
+    resolved_tickets = db.query(models.Ticket).filter(
+        models.Ticket.user_id == current_user.id,
+        models.Ticket.status == "resolved"
+    ).count()
+
+    closed_tickets = db.query(models.Ticket).filter(
+        models.Ticket.user_id == current_user.id,
+        models.Ticket.status == "closed"
+    ).count()
+
+    return {
+        "total_tickets": total_tickets,
+        "open_tickets": open_tickets,
+        "in_progress_tickets": in_progress_tickets,
+        "resolved_tickets": resolved_tickets,
+        "closed_tickets": closed_tickets
+    }
     
-
-
